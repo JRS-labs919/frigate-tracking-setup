@@ -1,0 +1,6 @@
+src/
+storage/
+.env
+config/*
+!config/config.example.yml
+*.onnx

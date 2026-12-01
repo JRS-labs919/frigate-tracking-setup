@@ -1,0 +1,294 @@
+# Frigate config for the JRS labs build: person tracking with pan-tilt cameras
+# and tracking clips that follow the person.
+#
+# install.sh copies this file to config/config.yml. Edit that copy:
+#   1. Replace every CAMERA_1_ADDRESS / CAMERA_2_ADDRESS with your camera's
+#      address on your network (for example 192.168.1.50).
+#   2. Delete the camera blocks you do not have (see the notes at each one).
+#   3. If your camera is not one of the two models below, measure its speeds
+#      with tools/ptz.sh calibrate and put them in (README, "Other cameras").
+#
+# {FRIGATE_CAMERA_USER} and {FRIGATE_CAMERA_PASSWORD} come from the .env file;
+# leave them exactly as written here.
+
+# Only needed for Home Assistant; leave off otherwise.
+mqtt:
+  enabled: false
+
+auth:
+  enabled: true
+  # stay signed in for 90 days on a browser; every visit renews it
+  session_length: 7776000
+  refresh_time: 5184000
+
+tls:
+  enabled: false
+
+# Uncomment on a PC with an NVIDIA card (built with "./install.sh nvidia").
+# Without it video is decoded on the processor, which is heavy for 4K cameras.
+# ffmpeg:
+#   hwaccel_args: preset-nvidia
+
+go2rtc:
+  streams:
+    # Camera 1: a dual lens Reolink TrackMix. Channel 01 is the wide lens,
+    # channel 02 the zoom lens.
+    cam_1:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_1_ADDRESS:554/Preview_01_main
+    cam_1_zoom:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_1_ADDRESS:554/Preview_02_main
+    cam_1_live:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_1_ADDRESS:554/Preview_01_sub
+    cam_1_zoom_live:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_1_ADDRESS:554/Preview_02_sub
+    # Camera 2: a single lens Reolink pan-tilt camera (E1 Outdoor SE PoE).
+    cam_2:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_2_ADDRESS:554/Preview_01_main
+    cam_2_live:
+      - rtsp://{FRIGATE_CAMERA_USER}:{FRIGATE_CAMERA_PASSWORD}@CAMERA_2_ADDRESS:554/Preview_01_sub
+
+detectors:
+  onnx:
+    type: onnx
+
+# The detection model. Tracking clips need a "yolo-generic" model; see the
+# README, "The detection model", for how to get this file.
+model:
+  model_type: yolo-generic
+  width: 320
+  height: 320
+  input_tensor: nchw
+  input_dtype: float
+  path: /config/model_cache/yolov9-s-320.onnx
+  labelmap_path: /labelmap/coco-80.txt
+
+detect:
+  enabled: true
+
+objects:
+  track:
+    - person
+    - car
+    - dog
+    - cat
+  filters:
+    person:
+      min_score: 0.60
+      threshold: 0.80
+      min_ratio: 0.18
+      max_ratio: 1.15
+
+# Frigate does not record continuously here; the tracking clips are separate
+# and always on. Turn this on if you want Frigate's own recordings too.
+record:
+  enabled: false
+
+snapshots:
+  enabled: true
+  retain:
+    default: 7
+
+cameras:
+  # ---------------------------------------------------------------------
+  # Camera 1, wide lens of a Reolink TrackMix. This is the camera that is
+  # tracked on. Delete cam_1 and cam_1_zoom if you have no dual lens camera.
+  # ---------------------------------------------------------------------
+  cam_1:
+    enabled: true
+    onvif:
+      host: CAMERA_1_ADDRESS
+      port: 8000
+      user: '{FRIGATE_CAMERA_USER}'
+      password: '{FRIGATE_CAMERA_PASSWORD}'
+      # Frigate turns the camera's own auto tracking off while its tracking is
+      # on, so the two do not fight over the motor.
+      reolink:
+        enabled: true
+        tracking_zoom:
+          # the zoom lens stays at its native view; the close-up is cut
+          # afterwards in the clip
+          enabled: false
+          # the zoom lens without digital zoom, in the camera's own units
+          home: 2743
+      # Reolink cameras only do "move until told to stop". These are the speeds
+      # measured on a TrackMix: how far the view pans or tilts per second,
+      # where 1.0 is from the middle of the picture to its edge.
+      emulated_relative_move:
+        enabled: true
+        velocity: 0.35
+        pan_rate: 0.45
+        tilt_rate: 0.6
+        stop_latency: 0.05
+        fast:
+          velocity: 0.5
+          pan_rate: 0.75
+          tilt_rate: 1.1
+          pan_stop_latency: 0.17
+          tilt_stop_latency: 0.085
+          min_distance: 0.35
+      autotracking:
+        enabled: true
+        calibrate_on_startup: false
+        zooming: disabled
+        clips:
+          enabled: true
+          # the lens the close-up comes from when the person is far away
+          source_camera: cam_1_zoom
+          # clips are deleted after this many days
+          retain_days: 2
+          follow:
+            enabled: true
+            # keep the unedited recordings next to each clip (uses more disk)
+            keep_recordings: false
+            # how far the zoom lens's picture may be enlarged for a person who
+            # is very far away; higher is closer but softer
+            far_max_upscale: 6
+            # clips are cut one at a time, with this pause between them
+            cooldown: 5
+            # seconds shown before tracking started and after the person is
+            # gone, as the whole wide view
+            pre_roll: 5
+            post_roll: 5
+        # keep the head, not the middle of the body, in the middle of the view
+        aim: head
+        aim_tolerance: 0.2
+        # pan without stopping and only change speed
+        continuous:
+          enabled: true
+          frame_delay: 0.55
+          command_delay: 0.15
+          # when the person is lost, go on in their direction and look
+          search_reach: 1.6
+          # the three pan speeds of a TrackMix
+          speeds:
+            - velocity: 0.2
+              pan_rate: 0.22
+            - velocity: 0.35
+              pan_rate: 0.45
+            - velocity: 0.5
+              pan_rate: 0.75
+        track:
+          - person
+        # Empty: a person anywhere in the view is tracked. To track only in
+        # part of the view, draw zones in the web interface and list them here.
+        required_zones: []
+        # A preset saved on the camera at its resting view. Create it with
+        # tools/ptz.sh save-home (README, step 5).
+        return_preset: frigate_home
+        timeout: 15
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/cam_1
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+    detect:
+      width: 3840
+      height: 2160
+      fps: 5
+    face_recognition:
+      enabled: true
+      min_area: 3000
+    live:
+      streams:
+        Wide: cam_1_live
+
+  # Camera 1, zoom lens. Reads faces and supplies the close-up of far people.
+  cam_1_zoom:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/cam_1_zoom
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+    detect:
+      width: 1920
+      height: 1080
+      fps: 10
+    face_recognition:
+      enabled: true
+      min_area: 500
+      # a face read on the zoom lens also names the person on the wide lens
+      share_with:
+        - cam_1
+    live:
+      streams:
+        Zoom: cam_1_zoom_live
+
+  # ---------------------------------------------------------------------
+  # Camera 2, a single lens Reolink pan-tilt camera (E1 Outdoor SE PoE).
+  # Delete this block and its two go2rtc streams if you do not have one.
+  # ---------------------------------------------------------------------
+  cam_2:
+    enabled: true
+    onvif:
+      host: CAMERA_2_ADDRESS
+      port: 8000
+      user: '{FRIGATE_CAMERA_USER}'
+      password: '{FRIGATE_CAMERA_PASSWORD}'
+      reolink:
+        enabled: true
+      # This camera has one speed whatever velocity it is given: the view pans
+      # about 1.15 widths a second.
+      emulated_relative_move:
+        enabled: true
+        velocity: 0.5
+        pan_rate: 1.15
+        tilt_rate: 1.05
+        stop_latency: 0.13
+      autotracking:
+        enabled: true
+        calibrate_on_startup: false
+        zooming: disabled
+        clips:
+          enabled: true
+          retain_days: 2
+          follow:
+            enabled: true
+            keep_recordings: false
+            cooldown: 5
+            pre_roll: 5
+            post_roll: 5
+        # Too fast to glide with a walking person, so it makes short moves: it
+        # waits until the person is a quarter of the way to the edge, then
+        # goes a little past them. The clip does the smooth framing.
+        continuous:
+          enabled: true
+          frame_delay: 0.55
+          command_delay: 0.12
+          deadband: 0.25
+          lead: 0.15
+          search_reach: 0
+          tilt_tolerance: 0.3
+        track:
+          - person
+        required_zones: []
+        return_preset: frigate_home
+        timeout: 10
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/cam_2
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+    detect:
+      width: 3840
+      height: 2160
+      fps: 5
+    live:
+      streams:
+        Camera 2: cam_2_live
+
+# Search your events by description. The small model is quick on a processor.
+semantic_search:
+  enabled: true
+  model: jinav1
+  model_size: small
+
+face_recognition:
+  enabled: true
+  model_size: large
+
+# config format, leave as is
+version: 0.18-0

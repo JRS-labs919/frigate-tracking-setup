@@ -1,0 +1,11 @@
+# Adds the NVIDIA card. Needs the NVIDIA driver and nvidia-container-toolkit
+# on the PC, and an image built with:  ./install.sh nvidia
+services:
+  frigate:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

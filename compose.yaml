@@ -1,0 +1,33 @@
+# Frigate, JRS labs build. Start with:  docker compose up -d
+# With an NVIDIA card:                  docker compose -f compose.yaml -f compose.nvidia.yaml up -d
+services:
+  frigate:
+    container_name: frigate
+    # set by install.sh in .env
+    image: ${FRIGATE_IMAGE}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: "2gb"
+
+    environment:
+      FRIGATE_CAMERA_USER: ${FRIGATE_CAMERA_USER}
+      FRIGATE_CAMERA_PASSWORD: ${FRIGATE_CAMERA_PASSWORD}
+
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./config:/config:z
+      - ./storage:/media/frigate:z
+      # Memory backed scratch space. Tracking clips buffer the camera streams
+      # here, so keep it at 1 GB or more.
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+
+    ports:
+      # The web interface, with login. Open http://<this PC's address>:8971
+      - "8971:8971"
+      # Camera restreams and WebRTC for live view
+      - "8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
